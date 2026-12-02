@@ -1,4 +1,5 @@
 # LLM bench kit: web app + pinned llama.cpp engines + Hermes agent battery.
+# Prebuilt: ghcr.io/4claps/llm-bench-kit:latest (.github/workflows/image.yml); build it for other GPUs or changes.
 #
 #   docker build -t llm-bench-kit .
 #   docker run -d --name bench --gpus all -p 8090:8090 \
@@ -84,4 +85,7 @@ VOLUME ["/data"]
 EXPOSE 8090
 HEALTHCHECK --interval=30s --timeout=5s CMD /opt/benchkit-venv/bin/python -c \
   "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/healthz', timeout=4)"
+# which build this is (set by the image workflow: sha-<commit> or the release tag); shown in result files
+ARG BENCHKIT_BUILD=""
+ENV BENCHKIT_BUILD=${BENCHKIT_BUILD}
 CMD ["/opt/benchkit-venv/bin/python", "-m", "benchkit.main"]

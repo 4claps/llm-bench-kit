@@ -1,0 +1,97 @@
+# Prebuilt images, so nobody has to compile the engines:
+#   ghcr.io/<owner>/llm-bench-kit:latest       full image (CUDA, both llama.cpp builds, Hermes), main
+#   ghcr.io/<owner>/llm-bench-kit:lite         remote-only image (no CUDA), main
+#   ...:<version> / :<version>-lite            for tags like v0.2.0
+#   ...:sha-<commit> / :sha-<commit>-lite      every build
+# The build cache lives in the registry (:buildcache, :buildcache-lite), so the two engines are only
+# compiled again when their pinned commits or build script change; app-only changes take minutes.
+# Pull requests that touch the image build it without pushing, to catch a broken Dockerfile early.
+name: image
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    paths: ["Dockerfile", "Dockerfile.lite", "docker/**", "requirements.txt", ".github/workflows/image.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: full
+            file: Dockerfile
+            suffix: ""
+          - variant: lite
+            file: Dockerfile.lite
+            suffix: "-lite"
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+      PUSH: ${{ github.event_name != 'pull_request' }}
+    steps:
+      - name: Free disk space (the CUDA devel image and the engine builds need ~30 GB)
+        if: matrix.variant == 'full'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost /usr/share/swift /usr/local/.ghcup
+          sudo docker image prune --all --force
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        if: env.PUSH == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: |
+            latest=false
+            suffix=${{ matrix.suffix }},onlatest=false
+          tags: |
+            type=raw,value=latest,enable=${{ matrix.variant == 'full' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+            type=raw,value=lite,suffix=,enable=${{ matrix.variant == 'lite' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+            type=semver,pattern={{version}}
+            type=sha,prefix=sha-,format=short
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          push: ${{ env.PUSH == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            BENCHKIT_BUILD=${{ github.ref_type == 'tag' && github.ref_name || format('sha-{0}', github.sha) }}
+          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache${{ matrix.suffix }}
+          cache-to: ${{ env.PUSH == 'true' && format('type=registry,ref={0}:buildcache{1},mode=max', env.IMAGE, matrix.suffix) || '' }}
+
+      - name: Summary
+        if: env.PUSH == 'true'
+        run: |
+          {
+            echo "### ${{ matrix.variant }} image"
+            echo '```'
+            echo "${{ steps.meta.outputs.tags }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -43,16 +43,40 @@ warns once when the condition has held for 10 s and, by default, aborts the run
 
 ## Quick start
 
+The image is prebuilt (both llama.cpp builds compiled for P100, P40/P4 and
+V100), so there is nothing to build:
+
 ```bash
-docker build -t llm-bench-kit .           # 30–90 min: compiles two llama.cpp builds
-docker run -d --name bench --gpus all -p 8090:8090 \
+docker run -d --name bench --gpus all -p 8090:8090 --restart unless-stopped \
   -v /path/to/your/models:/models \
   -v bench-data:/data \
   -v /sys/firmware/dmi/tables:/host-dmi:ro \
-  llm-bench-kit
+  ghcr.io/4claps/llm-bench-kit:latest
 # optional: add --cap-add SYS_ADMIN to let runs change the GPU power cap (see Security)
 docker logs bench                          # shows where the login token is
 docker exec bench cat /data/token          # the token itself
+```
+
+The first pull downloads about 4.6 GB. With Podman, use
+`--device nvidia.com/gpu=all --security-opt label=disable` instead of `--gpus all`.
+
+**Updating** keeps your runs and settings (they live in the `bench-data` volume):
+
+```bash
+docker pull ghcr.io/4claps/llm-bench-kit:latest
+docker rm -f bench   # then the same docker run as above
+```
+
+Images: `latest` follows `main`; release tags (`ghcr.io/4claps/llm-bench-kit:0.2.0`) never change, which is
+what you want when comparing runs over time; `sha-<commit>` names any single build. Result files record which
+build made them.
+
+**Building it yourself** is only needed for other GPU generations or your own changes (30–90 min, it
+compiles two llama.cpp builds):
+
+```bash
+docker build -t llm-bench-kit .                                    # P100, P40/P4, V100
+docker build --build-arg CUDA_ARCHS="75;80;86;89" -t llm-bench-kit .   # Turing to Ada
 ```
 
 Open `http://<this-machine>:8090`, paste the token, then:
@@ -193,8 +217,8 @@ To benchmark remote servers from a laptop or any box without a GPU, skip the
 CUDA build:
 
 ```bash
-docker build -f Dockerfile.lite -t llm-bench-kit:lite .   # ~2 min: no llama.cpp builds
-docker run -d --name bench -p 8090:8090 -v bench-data:/data llm-bench-kit:lite
+docker run -d --name bench -p 8090:8090 -v bench-data:/data ghcr.io/4claps/llm-bench-kit:lite   # ~1.1 GB
+# or build it: docker build -f Dockerfile.lite -t llm-bench-kit:lite .   (~2 min)
 ```
 
 or without Docker (Python 3.10+; the agent module also needs a hermes-agent
