@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import secrets
 import shutil
 import threading
@@ -31,6 +32,9 @@ from .promtel import RemoteSampler
 from .telemetry import Sampler
 
 KIT_VERSION = "0.1.0"
+_BUILD = os.environ.get("BENCHKIT_BUILD", "").strip()  # the published image's build: sha-<commit> or a tag
+if _BUILD:
+    KIT_VERSION += "+" + (_BUILD[:11] if _BUILD.startswith("sha-") else _BUILD[:40])
 
 
 class RunContext:
