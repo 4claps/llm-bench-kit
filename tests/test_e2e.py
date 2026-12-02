@@ -77,8 +77,15 @@ def test_speed_and_server_run(env):
 
         b = c.get(f"/api/runs/{r['id']}/export.json").json()
         assert b["bundle_schema"] == 1 and "GPU-fake" not in str(b)
-        md = c.get(f"/api/runs/{r['id']}/export.md").text
+        md = c.get(f"/api/runs/{r['id']}/export.md?full=1").text
         assert "## speed" in md and "2x Tesla P100-PCIE-16GB" in md
+        post = c.get(f"/api/runs/{r['id']}/export.md").text  # the board post, ready for Discord
+        assert len(post) <= 2000 and "|" not in post.split("**Rig:**")[0] and "## " not in post
+        for field in ("**Rig:** 2x Tesla P100-PCIE-16GB", "**Engine:** fake (0000000)", "**Model:**", "**Context:**",
+                      "**Power cap:**", "**Prompt (pp) t/s:** 380.0 (server test", "**Decode (tg) t/s:** 26.0 (MTP off; on: 50.0)",
+                      "**MTP:** on 50.0 t/s decode vs off 26.0", "**llama-bench pp / tg", "**Date:** 20", "**Notes:**",
+                      f"benchkit-{r['id']}.json"):
+            assert field in post, (field, post)
 
         imp = c.post("/api/import", json=b).json()["id"]
         cmp = c.get(f"/api/compare?ids={r['id']},{imp}").json()

@@ -573,6 +573,15 @@ function resultsTable(summary) {
   return rows.length ? `<table><tr><th>module</th><th>variant</th><th>metric</th><th class="num">median</th><th class="num">range</th><th class="num">n</th></tr>${rows.join("")}</table>` : '<p class="muted">No results yet.</p>';
 }
 
+// clipboard that also works on plain http (navigator.clipboard needs https or localhost)
+function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+  const ta = document.createElement("textarea");
+  ta.value = text; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.opacity = "0";
+  document.body.appendChild(ta); ta.select();
+  try { if (!document.execCommand("copy")) throw new Error("the browser refused"); } finally { ta.remove(); }
+}
+
 // ---------------- History ----------------
 async function viewHistory(_, gen = state.gen) {
   const runs = await api("/runs");
@@ -618,7 +627,8 @@ async function viewDetail(id, gen = state.gen) {
       <dt>Power cap</dt><dd>${esc(powerCapText(snap, spec.gpus) || "unknown")}${spec.power_cap ? " (set for this run)" : ""}</dd></dl>
       <div class="row" style="margin-top:10px">
         <a href="/api/runs/${esc(id)}/export.json" download><button class="secondary">Download result file</button></a>
-        <a href="/api/runs/${esc(id)}/export.md" target="_blank" rel="noopener"><button class="secondary">Markdown</button></a>
+        <button id="d-discord" title="The board post, filled in from this run: paste it into Discord and attach the result file">Copy for Discord</button>
+        <a href="/api/runs/${esc(id)}/export.md?full=1" target="_blank" rel="noopener"><button class="secondary">Full report</button></a>
         <button class="danger" id="d-del">Delete</button></div></div>
     ${d.imported ? "" : `<div class="card"><h2>Notes</h2>
       <textarea id="d-note">${esc(r.note)}</textarea>
@@ -634,6 +644,12 @@ async function viewDetail(id, gen = state.gen) {
   ${d.events.length ? `<div class="card"><h2>Events</h2><ul class="events small">${d.events.map((e) => `<li class="${e.level === "info" ? "" : e.level === "warn" ? "warn" : "err"}">${esc(new Date(e.t * 1000).toLocaleTimeString())} ${esc(e.message)}</li>`).join("")}</ul></div>` : ""}
   ${d.imported ? "" : `<details class="card"><summary>Telemetry charts</summary><div id="d-picker" style="margin:8px 0"></div><div class="charts" id="d-charts"></div></details>
   <details class="card"><summary>Log</summary><pre class="log" id="d-log"></pre></details>`}`;
+  $("#d-discord").onclick = async () => {
+    try {
+      await copyText(await api(`/runs/${id}/export.md`));
+      toast("Copied. Paste it into Discord and attach the result file.", 6000);
+    } catch (err) { toast("Copy failed: " + err.message, 8000); }
+  };
   $("#d-del").onclick = async () => { if (confirm("Delete this run and all its data?")) { await api("/runs/" + id, { method: "DELETE" }); location.hash = "#/history"; } };
   if (d.imported) return;
   $("#d-save").onclick = async () => {

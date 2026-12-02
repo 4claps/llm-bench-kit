@@ -257,11 +257,12 @@ async def export_json(request: Request, run_id: str):
 
 
 @router.get("/runs/{run_id}/export.md")
-async def export_md(request: Request, run_id: str):
+async def export_md(request: Request, run_id: str, full: bool = False):
+    """The board post (Discord-ready, one message); ?full=1 for the long report with every result."""
     st = S(request)
     _run_or_404(st, run_id)
     b = await asyncio.to_thread(export.bundle, st.db, run_id, st.kit_version)
-    return PlainTextResponse(export.markdown(b))
+    return PlainTextResponse(export.markdown_full(b) if full else export.markdown(b))
 
 
 @router.post("/import")
