@@ -100,7 +100,7 @@ CREATE TABLE IF NOT EXISTS presets (
 );
 """
 
-RUN_FIELDS = {"status", "started_at", "finished_at", "snapshot_json", "estimate_s",
+RUN_FIELDS = {"spec_json", "status", "started_at", "finished_at", "snapshot_json", "estimate_s",
               "error", "note", "tags", "invalid", "invalid_reason"}
 
 

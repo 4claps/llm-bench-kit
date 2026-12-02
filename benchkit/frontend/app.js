@@ -234,8 +234,9 @@ async function viewRun(_, gen = state.gen) {
     <div class="row" id="r-cmd" hidden>
       <label class="field" style="flex:4"><span>Launch command</span><input type="text" id="r-launch" placeholder="vllm serve {model} --port {port} --max-model-len {ctx}"></label>
       <label class="field" style="flex:1"><span>Model id (optional)</span><input type="text" id="r-cmodel" placeholder="asked from the server"></label>
+      <label class="field" style="flex:1"><span>Engine name and version</span><input type="text" id="r-clabel" maxlength="120" placeholder="vLLM 0.11.0"></label>
     </div>
-    <div class="small muted" id="r-cmd-note" hidden>Any engine with an OpenAI-compatible server: the kit runs the command, waits until <code>/v1/models</code> answers, benchmarks it and stops it. <code>{port}</code> is required; <code>{model}</code> is the model file picked above (or pick none if the command names its own), <code>{ctx}</code> the module's context size and <code>{gpus}</code> the ticked GPUs (also set as CUDA_VISIBLE_DEVICES or HIP_VISIBLE_DEVICES). Server, deep context and agent modules only; results are marked not comparable.</div>
+    <div class="small muted" id="r-cmd-note" hidden>Any engine with an OpenAI-compatible server: the kit runs the command, waits until <code>/v1/models</code> answers, benchmarks it and stops it. <code>{port}</code> is required; <code>{model}</code> is the model file picked above (or pick none if the command names its own), <code>{ctx}</code> the module's context size and <code>{gpus}</code> the ticked GPUs (also set as CUDA_VISIBLE_DEVICES or HIP_VISIBLE_DEVICES). Server, deep context and agent modules only. The model files picked above are hashed at the start, so the run compares with others on the same files.</div>
     <h3>GPUs</h3>
     <div class="chips" id="r-gpus">${gpus.map((g) => `<label><input type="checkbox" value="${g.index}" checked> ${g.index}: ${esc(g.name)} (${gpuMem(g)}${g.vendor && (sys.snapshot.gpu_vendor || "").includes("+") ? ", " + esc(g.vendor) : ""})</label>`).join("") || '<span class="err">No GPUs visible here. Use the Remote server tab to benchmark another machine.</span>'}</div>
   </div>
@@ -248,13 +249,19 @@ async function viewRun(_, gen = state.gen) {
     <div class="row">
       <label class="field" style="flex:2"><span>Model id</span><input type="text" id="r-smodel" list="r-smodels" placeholder="first one the server lists"><datalist id="r-smodels"></datalist></label>
       <button class="secondary" id="r-load-models" style="align-self:flex-end">Load models</button>
+      <label class="field" style="flex:1"><span>Engine name and version</span><input type="text" id="r-elabel" maxlength="120" placeholder="Strata v0.2.9, ink2 60bbae1"></label>
+    </div>
+    <div class="row">
+      <label class="field" style="flex:2"><span>Model files on this machine (optional: proves which model it is)</span><select id="r-mfiles">
+        <option value="">not here: the model is named by the server only</option>
+        ${(models.local || []).map((m) => `<option value="${esc(m.id)}">${esc(m.label)} (${m.files} file${m.files === 1 ? "" : "s"}, ${(m.size / 1e9).toFixed(1)} GB)</option>`).join("")}</select></label>
     </div>
     <div class="row">
       <label class="field" style="flex:1"><span>Telemetry exporters on that machine (found automatically from the server URL; space-separated)</span><input type="text" id="r-telurls" placeholder="http://10.0.0.5:9100/metrics http://10.0.0.5:9835/metrics"></label>
       <button class="secondary" id="r-find-exp" style="align-self:flex-end">Find exporters</button>
     </div>
     <details class="small muted" style="margin-top:8px"><summary>How remote runs are measured</summary>
-      <p>Only the server, deep context and agent modules run, and results are marked not comparable. Prefill and decode come from the server's own timings when it sends them (llama-server, Strata), else from streaming arrival times, which include the network. With exporters (node_exporter for CPU and RAM; nvidia_gpu_exporter or DCGM for NVIDIA GPUs; node_exporter's drm collector for AMD) the run gets that machine's charts, guardrails and hardware record; without them it has no GPU telemetry or guardrails. The key is kept in memory for this run only.</p></details>
+      <p>Only the server, deep context and agent modules run. If the server's model files are on this machine, put them (or a link to them) in the models folder and pick them above: the kit hashes them at the start, so the run compares with every other run on the same files, whatever the engine. Without them the model is only named by the server. Prefill and decode come from the server's own timings when it sends them (llama-server, Strata), else from streaming arrival times, which include the network. With exporters (node_exporter for CPU and RAM; nvidia_gpu_exporter or DCGM for NVIDIA GPUs; node_exporter's drm collector for AMD) the run gets that machine's charts, guardrails and hardware record; without them it has no GPU telemetry or guardrails. The key is kept in memory for this run only.</p></details>
   </div>
   <div class="card">
     <div class="row">
@@ -353,6 +360,12 @@ function syncEngine() {
   const none = $("#r-model option.cmd-none");
   if (cmd && !none) $("#r-model").insertAdjacentHTML("afterbegin", "<option class='cmd-none' value=''>none: the command names its model</option>");
   if (!cmd && none) none.outerHTML = "";
+  // a custom command can load any model: folders (safetensors, another engine's format) and other files too
+  const grp = $("#r-model optgroup.cmd-local");
+  const listed = new Set($$("#r-model option").map((o) => o.value.replace(/^custom:/, "")));
+  const extra = (state.models.local || []).filter((m) => !listed.has(m.id.slice(6)));
+  if (cmd && !grp && extra.length) $("#r-model").insertAdjacentHTML("beforeend", `<optgroup class="cmd-local" label="Folders and other files">${extra.map((m) => `<option value="${esc(m.id)}">${esc(m.label)} (${(m.size / 1e9).toFixed(1)} GB)</option>`).join("")}</optgroup>`);
+  if (!cmd && grp) { if (grp.contains($("#r-model option:checked"))) $("#r-model").selectedIndex = 0; grp.remove(); }
   for (const el of $$(".module")) {
     if (!["speed", "offload"].includes(el.dataset.mod)) continue;
     const box = $(".mod-on", el);
@@ -399,9 +412,11 @@ function collectSpec(forPreset = false) {
     gpus: ext ? [] : $$("#r-gpus input:checked").map((i) => +i.value), modules, abort_on,
     power_cap: !ext && $("#pc-change").checked && $("input[name=pc]:checked") ? +$("input[name=pc]:checked").value : null,
     ...(isExternal() ? { server_url: $("#r-url").value.trim(), server_model: $("#r-smodel").value.trim(),
+                         engine_label: $("#r-elabel").value.trim(), model_files: $("#r-mfiles").value,
                          telemetry_urls: $("#r-telurls").value.trim().split(/[\s,]+/).filter(Boolean),
                          ...(forPreset ? {} : { server_key: $("#r-key").value }) } : {}),
-    ...(isCommand() ? { launch_cmd: $("#r-launch").value.trim(), server_model: $("#r-cmodel").value.trim() } : {}) };
+    ...(isCommand() ? { launch_cmd: $("#r-launch").value.trim(), server_model: $("#r-cmodel").value.trim(),
+                        engine_label: $("#r-clabel").value.trim() } : {}) };
 }
 
 function applySpec(spec) {
@@ -414,6 +429,9 @@ function applySpec(spec) {
   $("#r-smodel").value = spec.engine === "external" ? spec.server_model || "" : "";
   if (spec.launch_cmd) $("#r-launch").value = spec.launch_cmd;
   $("#r-cmodel").value = spec.engine === "command" ? spec.server_model || "" : "";
+  $("#r-elabel").value = spec.engine === "external" ? spec.engine_label || "" : "";
+  $("#r-clabel").value = spec.engine === "command" ? spec.engine_label || "" : "";
+  if (spec.engine === "external" && spec.model_source && $(`#r-mfiles option[value="${CSS.escape("local:" + spec.model_source)}"]`)) $("#r-mfiles").value = "local:" + spec.model_source;
   $("#r-split").value = spec.split || "";
   $("#r-ngl").value = spec.ngl ?? "";
   if (spec.engine !== "external") $$("#r-gpus input").forEach((i) => (i.checked = (spec.gpus || []).includes(+i.value)));
@@ -573,6 +591,15 @@ function resultsTable(summary) {
   return rows.length ? `<table><tr><th>module</th><th>variant</th><th>metric</th><th class="num">median</th><th class="num">range</th><th class="num">n</th></tr>${rows.join("")}</table>` : '<p class="muted">No results yet.</p>';
 }
 
+function modelCheck(spec) {
+  const c = spec.model_check;
+  if (c === "standard") return "standard model, files checked";
+  if (c === "fingerprint") return `files checked: sha256 ${String(spec.model_sha256 || "").slice(0, 12)}` + (spec.model_size ? `, ${(spec.model_size / 1e9).toFixed(1)} GB` : "");
+  if (c === "pending") return "files are hashed when the run starts";
+  if (c === "declared") return "named by the server; files not checked";
+  return spec.comparable === false ? "custom model; files not checked" : "standard model";
+}
+
 // clipboard that also works on plain http (navigator.clipboard needs https or localhost)
 function copyText(text) {
   if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
@@ -595,7 +622,7 @@ async function viewHistory(_, gen = state.gen) {
     ${runs.map((r) => `<tr><td><input type="checkbox" class="h-sel" value="${esc(r.id)}"></td>
       <td class="small">${esc(when(r.created_at))}</td>
       <td><a href="#/${r.status === "running" ? "live" : "detail"}/${esc(r.id)}">${esc(r.label || r.id)}</a></td>
-      <td class="small">${esc(r.hardware)}</td><td class="small">${esc(r.model)}${r.comparable === false ? ' <span class="pill">custom</span>' : ""}</td>
+      <td class="small">${esc(r.hardware)}</td><td class="small">${esc(r.model)}${r.comparable === false ? ' <span class="pill" title="model files not checked">unchecked</span>' : ""}</td>
       <td>${esc(r.engine)}</td><td>${esc((r.gpus || []).join(","))}</td><td class="small">${esc((r.modules || []).join(", "))}</td>
       <td><span class="pill ${esc(r.status)}">${esc(r.status)}</span>${r.invalid ? ' <span class="pill invalid">invalid</span>' : ""}</td></tr>`).join("")
       || '<tr><td colspan="9" class="muted">No runs yet.</td></tr>'}
@@ -621,7 +648,7 @@ async function viewDetail(id, gen = state.gen) {
   ${r.error ? `<div class="card err">${esc(r.error)}</div>` : ""}
   <div class="grid">
     <div class="card"><h2>Run</h2><dl class="kv">
-      <dt>Model</dt><dd>${esc(spec.model)}${spec.comparable === false ? " (custom, not comparable)" : ""}</dd><dt>Engine</dt><dd>${esc(spec.engine)}${spec.server_url ? " at " + esc(spec.server_url) : ""}</dd>
+      <dt>Model</dt><dd>${esc(spec.model)}<div class="small muted">${esc(modelCheck(spec))}</div></dd><dt>Engine</dt><dd>${esc(spec.engine_label ? spec.engine_label + " (" + spec.engine + ")" : spec.engine)}${spec.server_url ? " at " + esc(spec.server_url) : ""}</dd>
       <dt>GPUs</dt><dd>${esc((spec.gpus || []).join(", "))}${(spec.gpus || []).length > 1 && spec.split ? ", " + esc(spec.split) + " split" : ""}${spec.ngl != null ? ", ngl " + esc(spec.ngl) : ""}</dd><dt>Started</dt><dd>${esc(when(r.started_at))}</dd>
       <dt>Finished</dt><dd>${esc(when(r.finished_at))}</dd><dt>Hardware</dt><dd>${esc(hwLine(snap))}</dd>
       <dt>Power cap</dt><dd>${esc(powerCapText(snap, spec.gpus) || "unknown")}${spec.power_cap ? " (set for this run)" : ""}</dd></dl>
@@ -698,7 +725,7 @@ async function viewCompare(ids, gen = state.gen) {
   $("#view").innerHTML = `
   <h1>Compare</h1>
   <div class="card table-wrap"><table>
-    <tr><th></th>${runs.map((r, i) => `<th>${i ? "" : "baseline: "}<a href="#/detail/${esc(r.id)}">${esc(r.label || r.id)}</a>${r.invalid ? ' <span class="pill invalid">invalid</span>' : ""}${r.comparable === false ? ' <span class="pill">custom</span>' : ""}</th>`).join("")}</tr>
+    <tr><th></th>${runs.map((r, i) => `<th>${i ? "" : "baseline: "}<a href="#/detail/${esc(r.id)}">${esc(r.label || r.id)}</a>${r.invalid ? ' <span class="pill invalid">invalid</span>' : ""}${r.comparable === false ? ' <span class="pill" title="model files not checked">unchecked</span>' : ""}</th>`).join("")}</tr>
     <tr><td class="muted">hardware</td>${runs.map((r) => `<td class="small">${esc(r.hardware)}</td>`).join("")}</tr>
     <tr><td class="muted">engine / model / GPUs</td>${runs.map((r) => `<td class="small">${esc(r.engine)} / ${esc(r.model)} / ${esc((r.gpus || []).join(","))}</td>`).join("")}</tr>
   </table></div>
@@ -721,7 +748,7 @@ async function viewModels(_, gen = state.gen) {
         ${s.job && s.job.status === "failed" ? `<div class="err small">${esc(s.job.error)}</div>` : ""}</td>
       <td>${s.present ? (s.verified ? "" : `<button class="secondary" data-verify="${esc(s.id)}">Verify</button>`) : `<button data-dl="${esc(s.id)}">Download</button>`}</td></tr>`).join("")}
   </table></div>
-  <div class="card"><h2>Custom models</h2>${m.custom.length ? `<ul>${m.custom.map((c) => `<li>${esc(c.label)} <span class="muted">(${gb(c.size)})</span></li>`).join("")}</ul>` : '<p class="muted">Any other .gguf in the models folder shows up here. Results with custom models are marked not comparable.</p>'}</div>`;
+  <div class="card"><h2>Custom models</h2>${m.custom.length ? `<ul>${m.custom.map((c) => `<li>${esc(c.label)} <span class="muted">(${gb(c.size)})</span></li>`).join("")}</ul>` : '<p class="muted">Any other .gguf in the models folder shows up here. Any model works: its files are hashed at the start of a run, so runs on the same files compare, whatever their name.</p>'}</div>`;
   $$("[data-dl]").forEach((b) => (b.onclick = async () => { if (!confirm("Download this model? Check you have the disk space.")) return; try { await api(`/models/${b.dataset.dl}/download`, { method: "POST" }); route(); } catch (e) { toast(e.message, 8000); } }));
   $$("[data-verify]").forEach((b) => (b.onclick = async () => { try { await api(`/models/${b.dataset.verify}/verify`, { method: "POST" }); route(); } catch (e) { toast(e.message, 8000); } }));
   if (m.standard.some((s) => s.job && s.job.status === "running")) setTimeout(() => { if (location.hash === "#/models" && gen === state.gen) route(); }, 3000);

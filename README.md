@@ -139,7 +139,13 @@ tools). Things to know:
   GPUs it uses so telemetry and guardrails watch them (cool-down is still
   skipped, since a running server keeps its cards warm). If the server runs
   in another container, the host's LAN IP reaches it.
-- Results are marked not comparable with other machines.
+- Name the engine and its version (**Engine name and version**, say
+  `Strata v0.2.9`); the board shows it beside the numbers.
+- If the server's model files are on this machine, put them (or a link to
+  them) in the models folder and pick them under **Model files**: the kit
+  hashes them at the start of the run, so the run lines up with every other
+  run on the same files. Without them the model is only named by the server.
+- The result file keeps the server's port and path but never its address.
 
 ### Custom command
 
@@ -154,14 +160,15 @@ vllm serve {model} --port {port} --max-model-len {ctx}
 ```
 
 `{port}` is required (the kit's server port). `{model}` is the model file
-picked on the page, or pick *none* when the command names its own model (a
+or folder picked on the page (any format: GGUF, a safetensors folder, another
+engine's own files), or pick *none* when the command names its own model (a
 Hugging Face id for vLLM, say). `{ctx}` is the module's context size and
 `{gpus}` the ticked GPUs, which are also set as `CUDA_VISIBLE_DEVICES`. The
 server counts as ready when `/v1/models` (or `/health`) answers, up to 30
 minutes. It runs inside the kit's container, so the engine has to be
 installed there, or run the kit [without Docker](#remote-only-no-gpu) next to
-your engines. Server, deep and agent modules only; results are marked not
-comparable. The last command you used is remembered in your browser.
+your engines. Server, deep and agent modules only. Give the engine's name and
+version too. The last command you used is remembered in your browser.
 
 ### AMD GPUs
 
@@ -202,11 +209,19 @@ Only the Remote server and Custom command engines are offered then.
 
 ## Making results comparable
 
-Numbers from two machines can only be compared when the model file, engine
-commit and settings match. The kit helps:
+Any model and any engine can be benchmarked. Numbers line up when the model
+files are the same, so the kit identifies every model by its files:
 
-- Standard models are pinned by file size and SHA256 in `models/manifest.yaml`.
-  Any other `.gguf` in your models folder works but is marked **not comparable**.
+- At the start of a run the kit hashes the model's files (once; the hashes are
+  cached) and records a fingerprint: the SHA256 of the files' SHA256s, so
+  renaming files or folders does not change it. Runs on the same files share
+  a fingerprint whatever the engine, and the board groups them together.
+- Standard models in `models/manifest.yaml` are the recommended set: they can
+  be downloaded from the Models page, and their fingerprint is known ahead,
+  so a run on one says "standard model".
+- A remote server's model counts as checked only when its files are on the
+  machine running the kit and picked on New Run; otherwise it is "named by
+  the server, files not checked", and the board says so.
 - The result file records the engine, its commit, every module parameter
   and a hardware summary.
 - Server requests run at temperature 0 with a fixed seed and a fixed number
