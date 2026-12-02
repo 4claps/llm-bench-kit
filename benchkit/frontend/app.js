@@ -235,7 +235,7 @@ async function viewRun(_, gen = state.gen) {
       <label class="field" style="flex:4"><span>Launch command</span><input type="text" id="r-launch" placeholder="vllm serve {model} --port {port} --max-model-len {ctx}"></label>
       <label class="field" style="flex:1"><span>Model id (optional)</span><input type="text" id="r-cmodel" placeholder="asked from the server"></label>
     </div>
-    <div class="small muted" id="r-cmd-note" hidden>Any engine with an OpenAI-compatible server: the kit runs the command, waits until <code>/v1/models</code> answers, benchmarks it and stops it. <code>{port}</code> is required; <code>{model}</code> is the model file picked above (or pick none if the command names its own), <code>{ctx}</code> the module's context size and <code>{gpus}</code> the ticked GPUs (also set as CUDA_VISIBLE_DEVICES or HIP_VISIBLE_DEVICES). Server and agent modules only; results are marked not comparable.</div>
+    <div class="small muted" id="r-cmd-note" hidden>Any engine with an OpenAI-compatible server: the kit runs the command, waits until <code>/v1/models</code> answers, benchmarks it and stops it. <code>{port}</code> is required; <code>{model}</code> is the model file picked above (or pick none if the command names its own), <code>{ctx}</code> the module's context size and <code>{gpus}</code> the ticked GPUs (also set as CUDA_VISIBLE_DEVICES or HIP_VISIBLE_DEVICES). Server, deep context and agent modules only; results are marked not comparable.</div>
     <h3>GPUs</h3>
     <div class="chips" id="r-gpus">${gpus.map((g) => `<label><input type="checkbox" value="${g.index}" checked> ${g.index}: ${esc(g.name)} (${gpuMem(g)}${g.vendor && (sys.snapshot.gpu_vendor || "").includes("+") ? ", " + esc(g.vendor) : ""})</label>`).join("") || '<span class="err">No GPUs visible here. Use the Remote server tab to benchmark another machine.</span>'}</div>
   </div>
@@ -254,7 +254,7 @@ async function viewRun(_, gen = state.gen) {
       <button class="secondary" id="r-find-exp" style="align-self:flex-end">Find exporters</button>
     </div>
     <details class="small muted" style="margin-top:8px"><summary>How remote runs are measured</summary>
-      <p>Only the server and agent modules run, and results are marked not comparable. Prefill and decode come from the server's own timings when it sends them (llama-server, Strata), else from streaming arrival times, which include the network. With exporters (node_exporter for CPU and RAM; nvidia_gpu_exporter or DCGM for NVIDIA GPUs; node_exporter's drm collector for AMD) the run gets that machine's charts, guardrails and hardware record; without them it has no GPU telemetry or guardrails. The key is kept in memory for this run only.</p></details>
+      <p>Only the server, deep context and agent modules run, and results are marked not comparable. Prefill and decode come from the server's own timings when it sends them (llama-server, Strata), else from streaming arrival times, which include the network. With exporters (node_exporter for CPU and RAM; nvidia_gpu_exporter or DCGM for NVIDIA GPUs; node_exporter's drm collector for AMD) the run gets that machine's charts, guardrails and hardware record; without them it has no GPU telemetry or guardrails. The key is kept in memory for this run only.</p></details>
   </div>
   <div class="card">
     <div class="row">
@@ -550,7 +550,7 @@ function summarizeLocal(results) {
   return out;
 }
 
-const MOD_ORDER = ["speed", "server", "offload", "agent"];
+const MOD_ORDER = ["speed", "server", "deep", "offload", "agent"];
 const byModule = (a, b) => MOD_ORDER.indexOf(a[0]) - MOD_ORDER.indexOf(b[0]);
 // prompt / generation tokens/s per module and variant, average and max
 function throughputTable(tp) {

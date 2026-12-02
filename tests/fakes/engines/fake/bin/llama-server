@@ -7,6 +7,7 @@ port = int(a[a.index("--port") + 1])
 mtp = "--spec-type" in a
 no_timings = "--no-timings" in a
 key = a[a.index("--api-key") + 1] if "--api-key" in a else None  # like a hosted API: /v1/* needs the key  # like vLLM, Ollama or a hosted API: no llama.cpp timings, only usage
+PREV: list = []
 C = {"prompt_tokens_total": 0, "prompt_seconds_total": 0.0, "tokens_predicted_total": 0, "tokens_predicted_seconds_total": 0.0}
 class H(BaseHTTPRequestHandler):
     def log_message(self, *x): pass
@@ -37,6 +38,17 @@ class H(BaseHTTPRequestHandler):
         msg = body["messages"][-1]["content"]
         n = body.get("max_tokens", 16)
         t = {"prompt_n": len(msg) // 4, "prompt_per_second": 380.0, "predicted_n": n, "predicted_per_second": 50.0 if mtp else 26.0}
+        total = len(msg) // 4
+        if body.get("cache_prompt") is True:  # like llama-server's prompt cache: the unchanged leading messages are reused
+            msgs = [m.get("content") if isinstance(m.get("content"), str) else json.dumps(m.get("content")) for m in body["messages"]]
+            same = 0
+            for a, b in zip(msgs, PREV):
+                if a != b:
+                    break
+                same += len(a)
+            PREV[:] = msgs
+            total = sum(len(m) for m in msgs) // 4
+            t |= {"prompt_n": total - same // 4, "cache_n": same // 4}
         if mtp:
             t |= {"draft_n": 300, "draft_n_accepted": 200}
         C["prompt_tokens_total"] += t["prompt_n"]; C["prompt_seconds_total"] += t["prompt_n"] / 380.0
@@ -57,13 +69,13 @@ class H(BaseHTTPRequestHandler):
                 ev(base | {"choices": [{"index": 0, "delta": {"role": "assistant", "content": content if i == 0 else " x"}, "finish_reason": None}]})
                 _t.sleep(0.005)
             last = {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-                    "usage": {"prompt_tokens": t["prompt_n"], "completion_tokens": min(n, 20), "total_tokens": t["prompt_n"] + min(n, 20)}}
+                    "usage": {"prompt_tokens": total, "completion_tokens": min(n, 20), "total_tokens": total + min(n, 20)}}
             ev(base | last | ({} if no_timings else {"timings": t}))
             self.wfile.write(b"data: [DONE]\n\n"); self.wfile.flush()
             return
         self._send({"id": "chatcmpl-fake", "object": "chat.completion", "created": 0, "model": body.get("model", "fake"),
                     "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": content}}],
-                    "usage": {"prompt_tokens": t["prompt_n"], "completion_tokens": n, "total_tokens": t["prompt_n"] + n},
+                    "usage": {"prompt_tokens": total, "completion_tokens": n, "total_tokens": total + n},
                     "timings": t})
 print("fake llama-server listening", flush=True)
 HTTPServer(("127.0.0.1", port), H).serve_forever()

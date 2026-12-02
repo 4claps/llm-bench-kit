@@ -406,3 +406,69 @@ def test_remote_exporters_api(env, monkeypatch):
     finally:
         exp.shutdown()
 
+
+
+def _deep_corpus(tmp, monkeypatch):
+    src = tmp / "hermes-src"
+    (src / "docs").mkdir(parents=True)
+    for i in range(12):
+        (src / "docs" / f"part{i:02d}.md").write_text(f"# part {i}\n" + ("lorem ipsum dolor sit amet " * 200 + "\n") * 2)
+    (src / ".git").mkdir()
+    (src / ".git" / "skip.md").write_text("never read")
+    monkeypatch.setenv("BENCHKIT_HERMES_SOURCE", str(src))
+
+
+def test_deep_context_run(env, monkeypatch):
+    _deep_corpus(env["tmp"], monkeypatch)
+    with make_client() as c:
+        login(c)
+        assert any(m["name"] == "deep" for m in c.get("/api/system").json()["modules"])
+        mid = c.get("/api/models").json()["custom"][0]["id"]
+        bad = c.post("/api/runs", json={"engine": "fake", "model": mid, "gpus": [0],
+                                        "modules": {"deep": {"depths": [4096, 8192], "ctx": 4096}}}).json()
+        assert any(b.startswith("deep:") and "too small" in b for b in bad["preflight"]["block"]), bad["preflight"]
+        r = c.post("/api/runs", json={"engine": "fake", "model": mid, "gpus": [0],
+                                      "modules": {"deep": {"depths": [8192, 2048, 4096], "gen": 64}}}).json()
+        assert not r["preflight"]["block"], r["preflight"]
+        assert c.post(f"/api/runs/{r['id']}/start").status_code == 200
+        assert wait_done(c, r["id"]) == "done"
+        d = c.get(f"/api/runs/{r['id']}").json()
+        dv = d["summary"]["deep"]["mtp=off"]
+        assert list(dv) == ["pp@2k", "pp@4k", "pp@8k", "tg@2k", "tg@4k", "tg@8k"]
+        assert dv["pp@8k"]["median"] == 380.0 and dv["tg@8k"]["median"] == 26.0
+        rows = [x for x in d["results"] if x["module"] == "deep" and x["metric"].startswith("pp@")]
+        depths = [x["extra"]["depth"] for x in rows]
+        assert depths == sorted(depths) and abs(depths[-1] - 8192) < 400, depths  # steps land near their depth
+        assert all(x["extra"]["cached"] > 0 for x in rows[1:])  # each step reuses the one before
+        assert not [e for e in d["events"] if e["kind"].startswith("deep_")], d["events"]
+        log = [l["line"] for l in c.get(f"/api/runs/{r['id']}/logs?tail=5000").json()]
+        assert any("starting llama-server" in l and " -c 11264 " in l for l in log), log  # auto context: 8192 * 1.05 + 64 + 2048, rounded up to 1024s
+
+
+def test_deep_context_external_server(env, monkeypatch):
+    import subprocess
+    import sys
+    from pathlib import Path
+    _deep_corpus(env["tmp"], monkeypatch)
+    fake = Path(__file__).resolve().parent / "fakes" / "engines" / "fake" / "bin" / "llama-server"
+    port = 19500 + os.getpid() % 400
+    srv = subprocess.Popen([sys.executable, str(fake), "--port", str(port)], stdout=subprocess.DEVNULL)
+    try:
+        url = f"http://127.0.0.1:{port}"
+        with make_client() as c:
+            login(c)
+            for _ in range(50):
+                r = c.post("/api/runs", json={"engine": "external", "server_url": url, "gpus": [],
+                                              "modules": {"deep": {"depths": [2048, 4096], "gen": 32}}})
+                if r.status_code == 200:
+                    break
+                time.sleep(0.1)
+            r = r.json()
+            assert not r["preflight"]["block"], r["preflight"]
+            assert c.post(f"/api/runs/{r['id']}/start").status_code == 200
+            assert wait_done(c, r["id"]) == "done"
+            d = c.get(f"/api/runs/{r['id']}").json()
+            dv = d["summary"]["deep"]["external"]
+            assert set(dv) == {"pp@2k", "pp@4k", "tg@2k", "tg@4k"} and dv["pp@4k"]["median"] == 380.0
+    finally:
+        srv.kill()

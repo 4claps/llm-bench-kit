@@ -7,9 +7,9 @@ on another one:
 
 | Target | What it is | Modules | Telemetry, guardrails, cool-down |
 |---|---|---|---|
-| **Bundled llama.cpp** | the image's pinned llama.cpp builds, started on this machine's NVIDIA GPUs | speed, server, offload, agent | yes |
-| **Custom command** | any engine with an OpenAI-compatible server (vLLM, SGLang, ik_llama.cpp, TabbyAPI, Strata, Ollama...), started here from a command line you give | server, agent | yes, for the GPUs you tick |
-| **Remote server** | any OpenAI-compatible URL that is already running: another machine on your network or a hosted API, with an optional API key | server, agent | from that machine's Prometheus exporters if you give them; else only for GPUs you tick here |
+| **Bundled llama.cpp** | the image's pinned llama.cpp builds, started on this machine's NVIDIA GPUs | speed, server, deep, offload, agent | yes |
+| **Custom command** | any engine with an OpenAI-compatible server (vLLM, SGLang, ik_llama.cpp, TabbyAPI, Strata, Ollama...), started here from a command line you give | server, deep, agent | yes, for the GPUs you tick |
+| **Remote server** | any OpenAI-compatible URL that is already running: another machine on your network or a hosted API, with an optional API key | server, deep, agent | from that machine's Prometheus exporters if you give them; else only for GPUs you tick here |
 
 The bundled builds target P100, P40/P4 and V100 by default; set `CUDA_ARCHS`
 to build them for newer cards (for example `75;80;86;89`). AMD GPUs are
@@ -27,6 +27,7 @@ a history you can compare, mark invalid, and export.
 |---|---|---|
 | **Speed** | `llama-bench` prompt processing and decode t/s at empty and 16k context, per KV cache type | 5–15 min |
 | **Server** | real `llama-server` requests: a ~2k-token prose summary and a code prompt, fixed output length, MTP on and off | 5–10 min |
+| **Deep context** | one conversation grown to 32k, 64k, 128k ... tokens (your choice, up to whatever the model and VRAM allow), reusing the prompt cache; reading t/s of each new part and writing t/s at each depth | 5–60 min, depending on the deepest depth |
 | **RAM offload** | MoE expert layers in system RAM (`-ot exps=CPU`); decode is then bound by RAM bandwidth, so this separates DDR3 from DDR4 boxes | 5–10 min |
 | **Agent** | the Hermes agent tool-use battery (trap tasks from hermes-agent's `toolperf_abeval`, MIT); pass rate and wall time per task, plus prompt processing (prefill) and decode t/s | ~2 min per task per run |
 
@@ -93,7 +94,7 @@ OpenAI-compatible server that is already running: llama-server, vLLM,
 SGLang, Ollama (`http://host:11434/v1`), LM Studio (`http://host:1234/v1`),
 Strata, or a hosted API. Give its URL on the New Run page, and an API key if
 it needs one; **Load models** lists what the server offers. Only the
-**server** and **agent** modules run (speed and offload need llama.cpp's own
+**server**, **deep** and **agent** modules run (speed and offload need llama.cpp's own
 tools). Things to know:
 
 - The key is kept in memory for that run only. It is never written into the
@@ -157,7 +158,7 @@ Hugging Face id for vLLM, say). `{ctx}` is the module's context size and
 server counts as ready when `/v1/models` (or `/health`) answers, up to 30
 minutes. It runs inside the kit's container, so the engine has to be
 installed there, or run the kit [without Docker](#remote-only-no-gpu) next to
-your engines. Server and agent modules only; results are marked not
+your engines. Server, deep and agent modules only; results are marked not
 comparable. The last command you used is remembered in your browser.
 
 ### AMD GPUs
@@ -268,5 +269,6 @@ BENCHKIT_TEST_HERMES_SOURCE=/path/to/hermes-agent .venv/bin/pytest -q   # also t
 
 ## Credits
 
+- The deep-context test follows the deep reads in Megla123's [Scream-P100](https://github.com/Megla123/Scream-P100) notes.
 - llama.cpp (MIT), the Kmic-68 fork, hermes-agent and its toolperf eval (MIT, Nous Research), uPlot (MIT).
 - The guardrails and the cool-down and interleaving rules come from many P100 test runs.
