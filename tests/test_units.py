@@ -193,8 +193,12 @@ def test_db_results_and_markdown(tmp_path):
     assert b["summary"]["speed"]["kv=q4_0"]["tg128@0"]["median"] == 11.0
     assert "GPU-secret" not in json.dumps(b) and "SERIAL1" not in json.dumps(b)
     assert b["telemetry_summary"]["gpu0.temp_c"]["max"] == 60
-    md = export.markdown(b)
+    md = export.markdown_full(b)
     assert "| kv=q4_0 | tg128@0 | 11.0 t/s |" in md and "1x P100" in md
+    post = export.markdown(b)  # the board post: llama-bench is the headline when the server test did not run
+    assert "**Rig:** 1x P100 | board unknown" in post and "16 GB DDR3" in post
+    assert "**Decode (tg) t/s:** 11.0 (llama-bench, kv=q4_0)" in post and "**MTP:** not tested" in post
+    assert "GPU-secret" not in post and "SERIAL1" not in post
     with pytest.raises(ValueError):
         db.update_run("r1", bogus=1)
     assert db.mark_unfinished_interrupted() == []
@@ -527,3 +531,36 @@ def test_discover_exporters_on_server_host():
         node.shutdown()
         nv.shutdown()
 
+
+
+def test_board_post_agent_deep_and_limits():
+    snap = {"gpus": [{"index": 0, "name": "Tesla P100-PCIE-16GB", "power_limit": 150.0},
+                     {"index": 1, "name": "Tesla P100-PCIE-16GB", "power_limit": 150.0},
+                     {"index": 2, "name": "Tesla M10", "power_limit": 53.0}],
+            "cpu": {"model": "Intel Xeon E5-2620 v3", "sockets": 2},
+            "memory": {"total_gb": 128.0, "type": "DDR4", "configured_speed": "1866 MT/s", "populated_slots": 4},
+            "board": {"sys_vendor": "Dell Inc.", "product_name": "Precision Tower 7910", "board_vendor": "Dell Inc.",
+                      "board_name": "0NK5PH"},
+            "engines": [{"name": "kmic", "commit": "bbad6fcfbf224d"}]}
+    b = {"run": {"id": "abc", "status": "done", "started_at": 1764633600, "note": "x8 riser on card 2"},
+         "spec": {"engine": "kmic", "model": "qwen3.6-35b-a3b-q4", "gpus": [0, 1], "split": "tensor", "comparable": True,
+                  "modules": {"server": {"ctx": 32768, "kv": "q4_0"}, "deep": {"depths": [32768, 131072], "kv": "q4_0"},
+                              "agent": {"ctx": 65536, "kv": "q8_0"}}},
+         "snapshot": snap, "kit_version": "0.1.0",
+         "summary": {"deep": {"mtp=off": {"pp@32k": {"median": 900.4}, "pp@128k": {"median": 850.0},
+                                          "tg@32k": {"median": 70.26}, "tg@128k": {"median": 60.0}}}},
+         "throughput": {"server": {"mtp=off": {"prompt": {"avg": 800.0}, "gen": {"avg": 40.0}}}},
+         "agent_tasks": [{"success": True, "wall_s": 50}, {"success": False, "wall_s": 70}, {"success": True, "wall_s": 60}],
+         "events": [{"kind": "x"}]}
+    post = export.markdown(b)
+    assert "**Rig:** 2x Tesla P100-PCIE-16GB | Dell Inc. Precision Tower 7910 (0NK5PH) | 2x Intel Xeon E5-2620 v3 | " \
+           "128 GB DDR4 1866 MT/s (4 sticks)" in post  # only the run's GPUs, not the M10
+    assert "**Engine:** kmic (bbad6fc), tensor split" in post
+    assert "**Context:** deep to 128k, server 32k, agent 64k (KV q4_0/q8_0)" in post
+    assert "**Power cap:** 150 W" in post and "**MTP:** off" in post
+    assert "**Deep context (read / write t/s):** 32k: 900 / 70.3 | 128k: 850 / 60.0" in post
+    assert "**Agent:** 67% (2/3 passed), 60 s per task" in post
+    assert "**Notes:** 1 warning (in the result file); x8 riser on card 2" in post
+    b["run"]["note"] = "n" * 5000
+    b["summary"]["deep"]["mtp=off"].update({f"pp@{i}k": {"median": 1.0} for i in range(200)})
+    assert len(export.markdown(b)) <= 2000

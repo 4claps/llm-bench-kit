@@ -62,7 +62,9 @@ Open `http://<this-machine>:8090`, paste the token, then:
 2. **New run**: on the **This machine** tab pick engine, model and GPUs (or switch to the **Remote server**
    tab and give a URL), pick modules, set the number of runs, **Review run**, **Start run**.
 3. Watch it on the live page. Close the browser if you like; the run keeps going.
-4. On the finished run, **Download result file** to share it (see `results/README.md`).
+4. On the finished run, **Copy for Discord** copies the board post (rig, engine, model, context, power cap,
+   tok/s, MTP, deep context, agent, date), filled in and short enough for one Discord message. Paste it and
+   attach the file from **Download result file** (see `results/README.md`). **Full report** has every number.
 
 Nothing else may use the selected GPUs during a run; the preflight check
 blocks the run if another process holds them.
