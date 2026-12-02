@@ -1,16 +1,17 @@
 # What it tests
 
-LLM Bench Kit has four tests (modules). You pick which ones a run does on the New Run page. This page explains what
+LLM Bench Kit has five tests (modules). You pick which ones a run does on the New Run page. This page explains what
 each one measures, and what every agent task is checking for.
 
 | Test | What it does | What it tells you | Needs the engine on this machine |
 |---|---|---|---|
 | [Speed](#speed) | `llama-bench` reading and writing speed at empty and filled context | the raw speed of the hardware and engine | yes |
 | [Server](#server) | real chat requests through the server's API | the speed a chat client or agent actually gets | no |
+| [Deep context](#deep-context) | one conversation grown to 32k, 64k, 128k ... tokens, then a reply at each depth | how reading and writing slow down as the context fills | no |
 | [RAM offload](#ram-offload) | an MoE model with its experts in system RAM | system RAM bandwidth (DDR3 vs DDR4) | yes |
 | [Agent](#agent) | the Hermes agent tool-use tasks | whether the model uses tools correctly, and how long it takes | no |
 
-On a **remote server** (or a custom-command engine) only Server and Agent run; Speed and RAM offload need the bundled
+On a **remote server** (or a custom-command engine) only Server, Deep context and Agent run; Speed and RAM offload need the bundled
 llama.cpp on the machine running the kit.
 
 ## Recorded for every test
@@ -44,6 +45,35 @@ you see how much the drafts help.
   tokens / the time they took). `extra.method` in the results says which.
 - **Draft acceptance** where the server reports it.
 - Each prompt gets a unique prefix, so a server with its own prompt cache can't reuse an earlier read.
+
+## Deep context
+
+How speed holds up deep in a long conversation, the way Megla123's Scream-P100 notes measure it: one conversation is
+read to each depth you choose (32k, 64k and 128k tokens by default; add 262144 or 524288 if the model and VRAM allow),
+each step reusing the one before through the server's prompt cache, and at each depth the model writes a fixed number
+of tokens (512 by default).
+
+- **pp@N t/s:** reading speed of the part added to reach depth N (with the earlier part already in the cache). The
+  first depth is a cold read from token 0.
+- **tg@N t/s:** writing speed with N tokens in the context.
+- **extra.depth** in the results is the depth the server actually reported, **extra.cached** the tokens it reused.
+- The text is the hermes-agent source bundled in the image (its `.md` and `.py` files in path order), so every machine
+  reads the same tokens. A first request (not recorded) measures the model's characters per token on that text, and
+  each step's token count corrects the next, so steps land within about 5 % of their depth (the label is the depth
+  asked for; `extra.depth` is the real one). Same model, same text: the same steps on every machine and engine.
+- The reply at each depth is an essay of about 600 words on a fixed topic, not about the text read. Answers about
+  the text quote it, and drafts (MTP) then guess the quotes, which made writing look faster at 64k than at 8k.
+- The model's replies stay in the conversation, as in a real chat. They are a few hundred tokens against the tens of
+  thousands read, so small differences in what two machines wrote barely move the depths.
+- Servers that ignore `ignore_eos` (Strata, hosted APIs) may stop early; a reply under 32 tokens gets no tg@N (the run
+  warns), and the token count is stored beside every rate.
+- With the bundled engine the context size is the deepest depth plus room for the reply, unless you set one. With a
+  remote server the server's own context applies: if it is too small, the deeper steps fail and the run says so.
+- A server that does not reuse its prompt cache re-reads everything at each step; the run warns, and pp@N is then a
+  read from token 0.
+
+The Speed test's context depths also take any value (for example `0,32768,131072`), but `llama-bench` fills the
+context before each measurement, which takes long at large depths; Deep context fills it once.
 
 ## RAM offload
 

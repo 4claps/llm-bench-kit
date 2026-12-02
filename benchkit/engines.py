@@ -22,7 +22,7 @@ EXTERNAL = {"name": "external", "label": "Remote server (OpenAI-compatible URL)"
             "requests_only": True, "available": True,
             "repo": "", "commit": "", "cuda_archs": "", "multi_gpu_split": "layer", "env": {},
             "notes": "Benchmarks an OpenAI-compatible server that is already running, on this machine or "
-                     "another (server and agent modules). Results are marked not comparable."}
+                     "another (server, deep and agent modules). Results are marked not comparable."}
 
 # Any engine with an OpenAI-compatible server, started by the kit on this
 # machine from a command line given with the run: it gets the same telemetry,
@@ -31,7 +31,7 @@ COMMAND = {"name": "command", "label": "Custom command (any engine)", "command":
            "requests_only": True, "available": True,
            "repo": "", "commit": "", "cuda_archs": "", "multi_gpu_split": "layer", "env": {},
            "notes": "Starts any OpenAI-compatible server from your command line ({port} is required; "
-                    "{model}, {ctx} and {gpus} are filled in), benchmarks it (server and agent modules) "
+                    "{model}, {ctx} and {gpus} are filled in), benchmarks it (server, deep and agent modules) "
                     "and stops it. Results are marked not comparable."}
 
 

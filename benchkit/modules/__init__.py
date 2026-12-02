@@ -4,12 +4,13 @@ in the runner's worker thread through a RunContext.
 """
 
 from .agent import AgentModule
+from .deep import DeepModule
 from .offload import OffloadModule
 from .server import ServerModule
 from .speed import SpeedModule
 
 # run order: quick hardware numbers first, the long agent battery last
-MODULE_ORDER = ["speed", "server", "offload", "agent"]
-MODULES = {m.name: m for m in (SpeedModule(), ServerModule(), AgentModule(), OffloadModule())}
+MODULE_ORDER = ["speed", "server", "deep", "offload", "agent"]
+MODULES = {m.name: m for m in (SpeedModule(), ServerModule(), DeepModule(), AgentModule(), OffloadModule())}
 
 __all__ = ["MODULES", "MODULE_ORDER"]

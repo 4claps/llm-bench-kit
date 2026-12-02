@@ -11,6 +11,7 @@ labels; no hostnames, IPs or usernames are collected in the first place.
 
 from __future__ import annotations
 
+import re
 import statistics
 import time
 from collections import defaultdict
@@ -38,6 +39,11 @@ def anonymize_snapshot(snap: dict | None) -> dict | None:
     return snap
 
 
+def _natural(s: str) -> list:
+    """Sort key that puts pp@32k before pp@128k and pp512@8192 before pp512@16384."""
+    return [(0, int(x), "") if x.isdigit() else (1, 0, x) for x in re.split(r"(\d+)", s)]
+
+
 def summarize_results(results: list[dict]) -> dict:
     groups: dict = defaultdict(list)
     units = {}
@@ -48,7 +54,7 @@ def summarize_results(results: list[dict]) -> dict:
         groups[key].append(r["value"])
         units[key] = r["unit"]
     out: dict = {}
-    for (mod, var, met), vals in sorted(groups.items()):
+    for (mod, var, met), vals in sorted(groups.items(), key=lambda kv: (kv[0][0], kv[0][1], _natural(kv[0][2]))):
         out.setdefault(mod, {}).setdefault(var, {})[met] = {
             "median": round(statistics.median(vals), 3), "min": min(vals), "max": max(vals),
             "n": len(vals), "unit": units[(mod, var, met)]}
@@ -57,7 +63,7 @@ def summarize_results(results: list[dict]) -> dict:
 
 def _rate_kind(module: str, metric: str) -> str | None:
     """'prompt' or 'gen' for a tokens/s result, else None."""
-    if module == "speed":
+    if module in ("speed", "deep"):
         return "prompt" if metric.startswith("pp") else "gen" if metric.startswith("tg") else None
     last = metric.rsplit(".", 1)[-1]
     return "prompt" if last == "pp" else "gen" if last == "tg" else None
