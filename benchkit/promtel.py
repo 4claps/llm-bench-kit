@@ -154,9 +154,11 @@ class RemoteSampler:
         gpus = []
         for lab, _ in _by(m, "nvidia_smi_gpu_info"):
             total = next((v for l2, v in _by(m, "nvidia_smi_memory_total_bytes") if l2.get("uuid") == lab.get("uuid")), None)
+            cap = next((v for l2, v in _by(m, "nvidia_smi_power_limit_watts") if l2.get("uuid") == lab.get("uuid")), None)
             gpus.append({"index": int(lab.get("index", len(gpus))), "name": lab.get("name"),
                          "memory_total": round(total / 2**20) if total else None,
-                         "driver_version": lab.get("driver_version"), "compute_cap": lab.get("compute_cap")})
+                         "driver_version": lab.get("driver_version"), "compute_cap": lab.get("compute_cap"),
+                         **({"power_limit": cap} if cap else {})})
         if not gpus:
             seen = {}
             for lab, _ in _by(m, "DCGM_FI_DEV_GPU_TEMP") + _by(m, "DCGM_FI_DEV_FB_USED"):
@@ -178,8 +180,12 @@ class RemoteSampler:
         model = next((lab.get("model_name") for lab, _ in _by(m, "node_cpu_info") if lab.get("model_name")), None)
         mem_total = next((v for _, v in _by(m, "node_memory_MemTotal_bytes")), None)
         uname = next((lab for lab, _ in _by(m, "node_uname_info")), {})
+        dmi = next((lab for lab, _ in _by(m, "node_dmi_info")), {})  # node_exporter's dmi collector (on by default)
+        board = {k: dmi.get(k) for k in ("board_vendor", "board_name", "bios_version", "sys_vendor", "product_name")}
+        board["sys_vendor"] = dmi.get("system_vendor")
         return {"gpus": gpus, "cpu": {"model": model, "threads": len(cpus) or None},
                 "memory": {"total_gb": round(mem_total / 2**30, 1) if mem_total else None},
+                **({"board": board} if dmi else {}),
                 "kernel": uname.get("release"), "exporters": len(self.urls), "errors": dict(self.errors)}
 
 

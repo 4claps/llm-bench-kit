@@ -218,10 +218,16 @@ def test_build_tables_skips_custom_and_invalid(tmp_path):
     for name, bb in {"a": b("a"), "b": b("b", tg=38.0), "c": b("c", comparable=False), "d": b("d", invalid=True)}.items():
         (tmp_path / "p100x2" / f"{name}.json").write_text(json.dumps(bb))
     (tmp_path / "junk.json").write_text("{}")
+    fp = b("e", tg=50.0)  # the same model by its files, on another engine: its own heading, engine named
+    fp["spec"] |= {"model": "external: flash-next", "engine": "external", "engine_label": "Strata v0.2.9",
+                   "model_check": "fingerprint", "model_sha256": "ab" * 32, "comparable": True}
+    (tmp_path / "p100x2" / "e.json").write_text(json.dumps(fp))
     md = build_tables.build(tmp_path)
-    assert "2 runs." in md
+    assert "4 runs." in md  # every model and engine; only invalid ones and junk are left out
     assert md.index("| 38.0 |") < md.index("| 26.0 |")  # best first
-    assert "custom model" in md and "marked invalid" in md and "junk.json" in md
+    assert "## qwen38-27b-q6kxl · custom model, files not checked" in md
+    assert f"## flash-next · sha256 {'ab' * 6}" in md and "| Strata v0.2.9 (remote server) |" in md
+    assert "marked invalid" in md and "junk.json" in md
 
 
 def test_split_args():
@@ -564,3 +570,43 @@ def test_board_post_agent_deep_and_limits():
     b["run"]["note"] = "n" * 5000
     b["summary"]["deep"]["mtp=off"].update({f"pp@{i}k": {"median": 1.0} for i in range(200)})
     assert len(export.markdown(b)) <= 2000
+
+
+def test_fingerprint_any_model(tmp_path):
+    import hashlib
+    from benchkit.models import ModelStore, fingerprint_of
+    models, data = tmp_path / "models", tmp_path / "data"
+    (models / "inkling2" / "weights").mkdir(parents=True)
+    (models / "inkling2" / "weights" / "a.bin").write_bytes(b"A" * 100)
+    (models / "inkling2" / "config.json").write_text("{}")
+    (models / "inkling2" / "serve.log").write_text("noise")  # logs and hidden files are not the model
+    (models / "inkling2" / ".cache").mkdir()
+    (models / "inkling2" / ".cache" / "x").write_text("noise")
+    for i in (1, 2):
+        (models / f"big-0000{i}-of-00002.gguf").write_bytes(bytes([i]) * 64)
+    man = tmp_path / "manifest.yaml"
+    sha1, sha2 = (hashlib.sha256(bytes([i]) * 64).hexdigest() for i in (1, 2))
+    man.write_text(f"""schema: 1
+models:
+  - id: big-standard
+    label: big
+    repo: x/y
+    kind: dense
+    mtp: false
+    vram_gb: 1
+    files:
+      - {{name: big-00001-of-00002.gguf, size: 64, sha256: {sha1}}}
+      - {{name: big-00002-of-00002.gguf, size: 64, sha256: {sha2}}}
+""")
+    st = ModelStore(models, data, man)
+    local = {e["id"]: e for e in st.local_entries()}
+    assert set(local) == {"local:inkling2", "local:big-00001-of-00002.gguf"}  # one entry for the shard set
+    assert local["local:inkling2"]["files"] == 2
+    fp = st.fingerprint("inkling2")
+    assert [f["name"] for f in fp["files"]] == ["config.json", "weights/a.bin"]
+    (models / "inkling2").rename(models / "renamed")
+    assert st.fingerprint("renamed")["sha256"] == fp["sha256"]  # names don't matter, contents do
+    big = st.fingerprint("big-00001-of-00002.gguf")
+    assert big["sha256"] == fingerprint_of([sha1, sha2]) == st.standard_fingerprint("big-standard")["sha256"]
+    assert st.cached_fingerprint("big-00001-of-00002.gguf")
+    assert st.local_path("../etc") is None and st.model_files("../../etc/passwd") == []

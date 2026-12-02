@@ -84,7 +84,10 @@ async def system(request: Request, refresh: int = 0):
 # ---------------- models ----------------
 @router.get("/models")
 async def models(request: Request):
-    return await asyncio.to_thread(S(request).store.list)
+    st = S(request).store
+    out = await asyncio.to_thread(st.list)
+    out["local"] = await asyncio.to_thread(st.local_entries)  # any file or folder: "the server runs these files"
+    return out
 
 
 @router.post("/models/{model_id}/download")

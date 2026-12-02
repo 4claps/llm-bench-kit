@@ -39,6 +39,26 @@ def anonymize_snapshot(snap: dict | None) -> dict | None:
     return snap
 
 
+def _hide_host(url: str) -> str:
+    """http://10.0.30.172:8080/v1 -> http://<host>:8080/v1: a result file never carries an address."""
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit(str(url))
+        port = f":{u.port}" if u.port else ""
+    except ValueError:
+        return "<url>"
+    return f"{u.scheme}://<host>{port}{u.path}" if u.scheme else "<url>"
+
+
+def anonymize_spec(spec: dict) -> dict:
+    spec = dict(spec)
+    if spec.get("server_url"):
+        spec["server_url"] = _hide_host(spec["server_url"])
+    if spec.get("telemetry_urls"):
+        spec["telemetry_urls"] = [_hide_host(u) for u in spec["telemetry_urls"]]
+    return spec
+
+
 def _natural(s: str) -> list:
     """Sort key that puts pp@32k before pp@128k and pp512@8192 before pp512@16384."""
     return [(0, int(x), "") if x.isdigit() else (1, 0, x) for x in re.split(r"(\d+)", s)]
@@ -106,7 +126,7 @@ def bundle(db: DB, run_id: str, kit_version: str) -> dict:
         "run": {k: run.get(k) for k in ("id", "status", "created_at", "started_at", "finished_at",
                                          "invalid", "invalid_reason", "note", "tags", "error")}
                | {"label": run["spec"].get("label", "")},
-        "spec": run["spec"],
+        "spec": anonymize_spec(run["spec"]),
         "snapshot": anonymize_snapshot(run["snapshot"]),
         "results": [{k: r[k] for k in ("module", "rep", "variant", "metric", "value", "unit")} for r in results],
         "summary": summarize_results(results),
@@ -161,7 +181,7 @@ def markdown_full(b: dict) -> str:
                                                  if run.get("invalid") else ""),
              f"- Power cap: {power_cap_text(b.get('snapshot'), spec.get('gpus')) or 'unknown'}"
              + (" (set for this run)" if spec.get("power_cap") else ""),
-             f"- Comparable: {'yes' if spec.get('comparable') else 'no (custom model)'}", ""]
+             f"- Model check: {model_check_text(spec)}", ""]
     tp = b.get("throughput") or throughput(b.get("results") or [])
     if tp:
         lines += ["## Tokens per second", "", "| module | variant | prompt avg | prompt max | generation avg | generation max | n |",
@@ -305,13 +325,39 @@ def _context(spec: dict) -> str:
     return ", ".join(parts) + (f" (KV {'/'.join(sorted(kv))})" if kv else "") if parts else "n/a"
 
 
+def model_name(spec: dict) -> str:
+    """The model as people know it: a standard id, the server's model name, or the file / folder name."""
+    if spec.get("model_standard"):
+        return spec["model_standard"]
+    m = str(spec.get("model") or "")
+    for pre in ("external: ", "command: "):
+        if m.startswith(pre):
+            return m[len(pre):]
+    return m.removeprefix("custom:").rsplit("/", 1)[-1]
+
+
+def model_check_text(spec: dict) -> str:
+    chk = spec.get("model_check")
+    if chk == "standard":
+        return "standard model, files checked"
+    if chk == "fingerprint":
+        gb = f", {spec['model_size'] / 1e9:.1f} GB" if spec.get("model_size") else ""
+        return f"files checked, sha256 {str(spec.get('model_sha256'))[:12]}{gb}"
+    if chk == "pending":
+        return "files not hashed (the run did not get that far)"
+    if chk == "declared":
+        return "named by the server, files not checked"
+    return "standard model" if spec.get("comparable") else "custom model, files not checked"  # runs before checks
+
+
 def _engine(b: dict) -> str:
     spec, snap = b["spec"], b.get("snapshot") or {}
     name = spec.get("engine")
+    label = spec.get("engine_label")
     if name == "external":
-        return "remote server (OpenAI-compatible API)"
+        return f"{label} (remote server)" if label else "remote server (OpenAI-compatible API)"
     if name == "command":
-        return "custom command"
+        return f"{label} (custom command)" if label else "custom command"
     e = next((e for e in snap.get("engines") or [] if e.get("name") == name), {})
     out = f"{name}" + (f" ({str(e['commit'])[:7]})" if e.get("commit") else "")
     if len(spec.get("gpus") or []) > 1:
@@ -354,6 +400,13 @@ def _agent(b: dict) -> str | None:
     return f"{round(100 * ok / len(tasks))}% ({ok}/{len(tasks)} passed){mean}"
 
 
+def _post_power_cap(b: dict) -> str:
+    snap = b.get("snapshot") or {}
+    if snap.get("remote"):  # the remote machine's cards, from its exporters
+        return power_cap_text(snap["remote"])
+    return power_cap_text(snap, b["spec"].get("gpus"))
+
+
 def markdown(b: dict) -> str:
     """The run as a post for the board: the board's template, filled in, ready to paste into Discord."""
     run, spec, summ = b["run"], b["spec"], b.get("summary") or {}
@@ -361,9 +414,9 @@ def markdown(b: dict) -> str:
     ts = run.get("started_at") or run.get("created_at")
     lines = [f"**Rig:** {_rig(b.get('snapshot'), spec.get('gpus'))}",
              f"**Engine:** {_engine(b)}",
-             f"**Model:** {spec.get('model')}",
+             f"**Model:** {model_name(spec)} ({model_check_text(spec)})",
              f"**Context:** {_context(spec)}",
-             f"**Power cap:** {power_cap_text(b.get('snapshot'), spec.get('gpus')) or 'unknown'}"
+             f"**Power cap:** {_post_power_cap(b) or 'unknown'}"
              + (" (set for this run)" if spec.get("power_cap") else ""),
              f"**Prompt (pp) t/s:** {prompt}",
              f"**Decode (tg) t/s:** {decode}",
@@ -389,8 +442,6 @@ def markdown(b: dict) -> str:
         lines.append(f"**Agent:** {agent}")
     lines.append(f"**Date:** {time.strftime('%Y-%m-%d', time.localtime(ts)) if ts else 'unknown'}")
     notes = []
-    if not spec.get("comparable", True):
-        notes.append("custom model or engine, not for the board")
     if run.get("status") not in ("done", "imported"):
         notes.append(f"run {run.get('status')}")
     if run.get("invalid"):

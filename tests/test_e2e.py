@@ -58,7 +58,8 @@ def test_speed_and_server_run(env):
         r = c.post("/api/runs", json=spec).json()
         assert r["estimate_s"] > 0
         assert not r["preflight"]["block"]
-        assert any("custom model" in w for w in r["preflight"]["warn"])
+        assert any("hashed at the start" in w for w in r["preflight"]["warn"])  # any model: its files get a fingerprint
+        assert r["spec"]["model_check"] == "pending" and r["spec"]["model_source"] == "tiny-custom.gguf"
         assert c.post(f"/api/runs/{r['id']}/start").status_code == 200
         assert wait_done(c, r["id"]) == "done"
 
@@ -77,6 +78,11 @@ def test_speed_and_server_run(env):
 
         b = c.get(f"/api/runs/{r['id']}/export.json").json()
         assert b["bundle_schema"] == 1 and "GPU-fake" not in str(b)
+        import hashlib
+        file_sha = hashlib.sha256(b"GGUF" + b"\0" * 1024).hexdigest()
+        assert b["spec"]["model_check"] == "fingerprint" and b["spec"]["comparable"] is True
+        assert b["spec"]["model_files"] == [{"name": "tiny-custom.gguf", "size": 1028, "sha256": file_sha}]
+        assert b["spec"]["model_sha256"] == hashlib.sha256(file_sha.encode()).hexdigest()
         md = c.get(f"/api/runs/{r['id']}/export.md?full=1").text
         assert "## speed" in md and "2x Tesla P100-PCIE-16GB" in md
         post = c.get(f"/api/runs/{r['id']}/export.md").text  # the board post, ready for Discord
@@ -370,6 +376,8 @@ def test_remote_server_with_exporter_telemetry(env):
             assert "serial" not in json.dumps(d["run"]["snapshot"]["remote"])
             from benchkit import export
             assert export.hardware_line(d["run"]["snapshot"]).startswith("remote: 2x Tesla P100-PCIE-16GB")
+            post = c.get(f"/api/runs/{run['id']}/export.md").text  # the board and power cap come from the exporters
+            assert "| Dell Inc. Precision Tower 7910 (0NK5PH) |" in post and "**Power cap:** 150 W" in post, post
             tel = c.get(f"/api/runs/{run['id']}/telemetry").json()
             assert tel and tel[-1]["gpus"]["1"]["temp_c"] == 71.0 and tel[-1]["mem"]["avail_gb"] == 20.0
         bad = None
@@ -477,5 +485,51 @@ def test_deep_context_external_server(env, monkeypatch):
             d = c.get(f"/api/runs/{r['id']}").json()
             dv = d["summary"]["deep"]["external"]
             assert set(dv) == {"pp@2k", "pp@4k", "tg@2k", "tg@4k"} and dv["pp@4k"]["median"] == 380.0
+    finally:
+        srv.kill()
+
+
+def test_remote_server_with_model_files_and_engine_label(env):
+    import subprocess
+    import sys
+    from pathlib import Path
+    folder = env["models"] / "inkling2-mini"
+    folder.mkdir()
+    (folder / "model.safetensors").write_bytes(b"w" * 4096)
+    fake = Path(__file__).resolve().parent / "fakes" / "engines" / "fake" / "bin" / "llama-server"
+    port = 19900 + os.getpid() % 90
+    srv = subprocess.Popen([sys.executable, str(fake), "--port", str(port)], stdout=subprocess.DEVNULL)
+    try:
+        url = f"http://127.0.0.1:{port}"
+        with make_client() as c:
+            login(c)
+            assert any(m["id"] == "local:inkling2-mini" for m in c.get("/api/models").json()["local"])
+            bad = c.post("/api/runs", json={"engine": "external", "server_url": url, "gpus": [],
+                                            "model_files": "local:../../etc", "modules": {"server": {"reps": 1}}})
+            for _ in range(50):
+                if bad.status_code == 400 and "model files" in bad.text:
+                    break
+                time.sleep(0.1)
+                bad = c.post("/api/runs", json={"engine": "external", "server_url": url, "gpus": [],
+                                                "model_files": "local:../../etc", "modules": {"server": {"reps": 1}}})
+            assert bad.status_code == 400 and "model files" in bad.text
+            r = c.post("/api/runs", json={"engine": "external", "server_url": url, "gpus": [], "engine_label": "ink2  60bbae1",
+                                          "model_files": "local:inkling2-mini", "modules": {"server": {"reps": 1}}}).json()
+            assert r["spec"]["model_source"] == "inkling2-mini" and r["spec"]["engine_label"] == "ink2 60bbae1"
+            assert c.post(f"/api/runs/{r['id']}/start").status_code == 200
+            assert wait_done(c, r["id"]) == "done"
+            spec = c.get(f"/api/runs/{r['id']}").json()["run"]["spec"]
+            assert spec["model_check"] == "fingerprint" and spec["comparable"] is True and len(spec["model_sha256"]) == 64
+            post = c.get(f"/api/runs/{r['id']}/export.md").text
+            assert "**Engine:** ink2 60bbae1 (remote server)" in post
+            assert f"**Model:** fake (files checked, sha256 {spec['model_sha256'][:12]}" in post
+            assert url not in post
+            b = c.get(f"/api/runs/{r['id']}/export.json").json()
+            assert "127.0.0.1" not in json.dumps(b) and b["spec"]["server_url"] == f"http://<host>:{port}"
+            # without files the model is only named by the server
+            r2 = c.post("/api/runs", json={"engine": "external", "server_url": url, "gpus": [],
+                                           "modules": {"server": {"reps": 1}}}).json()
+            assert r2["spec"]["model_check"] == "declared" and r2["spec"]["comparable"] is False
+            assert any("no model files picked" in w for w in r2["preflight"]["warn"])
     finally:
         srv.kill()

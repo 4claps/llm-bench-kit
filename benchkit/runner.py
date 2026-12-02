@@ -84,11 +84,12 @@ class RunContext:
         self.runner.emit({"type": "agent_task", "run_id": self.run_id, "task": task, "rep": rep,
                           "wall_s": wall_s, "exit_code": exit_code, "success": success})
 
-    def progress(self, module: str, step: int, steps: int, label: str) -> None:
+    def progress(self, module: str, step: int, steps: int, label: str, log: bool = True) -> None:
         self.runner.progress[self.run_id] = {"module": module, "step": step, "steps": steps,
                                              "label": label, "t": time.time()}
         self.runner.emit({"type": "progress", "run_id": self.run_id, **self.runner.progress[self.run_id]})
-        self.log("runner", f"[{module}] {step}/{steps} {label}")
+        if log:
+            self.log("runner", f"[{module}] {step}/{steps} {label}")
 
     def server_timing(self, ev) -> None:
         if ev.kind == "prompt":
@@ -213,19 +214,30 @@ class Runner:
         unknown = set(mods) - set(MODULES)
         if unknown:
             raise ValueError(f"unknown modules: {sorted(unknown)}")
-        if engine.get("external"):
-            model_id, comparable = f"external: {server_model or 'unknown model'}", False
-        elif engine.get("command") and not model_id:
-            model_id, comparable = f"command: {server_model or 'named by the command'}", False
-        elif engine.get("command"):
+        # What identifies the model: its files' fingerprint (hashed at the start of the run, cached), so any
+        # model in any format compares with the same files elsewhere. A remote server's files can be picked from
+        # the models dir when they are on this machine; without them the model is only "declared" by its name.
+        model_source = ""
+        if engine.get("external") or (engine.get("command") and not model_id):
+            src = str(spec.get("model_files") or "").strip()
+            if src:
+                p = self.store.model_path(src)[0] if not src.startswith("local:") else self.store.local_path(src)
+                rel = str(p.resolve().relative_to(self.store.dir.resolve())) if p is not None else ""
+                if not rel or not self.store.model_files(rel):
+                    raise ValueError("model files: pick a file or folder under the models dir")
+                model_source = rel
+            label = server_model or ("named by the command" if engine.get("command") else "unknown model")
+            model_id = f"{'external' if engine.get('external') else 'command'}: {label}"
+        else:
             path, _ = self.store.model_path(model_id)
             if path is None:
-                raise ValueError("model is not present on this machine (download it first, or pick none)")
-            comparable = False
-        else:
-            path, comparable = self.store.model_path(model_id)
-            if path is None:
-                raise ValueError("model is not present on this machine (download it first)")
+                raise ValueError("model is not present on this machine (download it first"
+                                 + (", or pick none)" if engine.get("command") else ")"))
+            if path.is_dir() and not engine.get("command"):
+                raise ValueError("the bundled llama.cpp loads a .gguf file; a model folder needs the Custom command engine")
+            model_source = str(path.resolve().relative_to(self.store.dir.resolve()))
+        comparable = bool(model_source)  # settled at the start: standard, fingerprint or declared
+        engine_label = " ".join(str(spec.get("engine_label") or "").split())[:120]
         split = str(spec.get("split") or "")
         if split and split not in engines_mod.SPLIT_MODES:
             raise ValueError(f"split must be one of {engines_mod.SPLIT_MODES} (or empty for the engine default)")
@@ -269,7 +281,8 @@ class Runner:
         return {"model": model_id, "engine": engine["name"], "gpus": gpus, "modules": norm,
                 "split": split or engine.get("multi_gpu_split", "layer"), "abort_on": abort_on,
                 "label": str(spec.get("label") or "")[:120], "comparable": comparable, "power_cap": power_cap,
-                "ngl": ngl,
+                "ngl": ngl, "model_source": model_source, "model_check": "pending" if model_source else "declared",
+                **({"engine_label": engine_label} if engine_label else {}),
                 **({"server_url": server_url, "server_model": server_model} if engine.get("external") else {}),
                 **({"telemetry_urls": telemetry_urls, "remote_gpus": remote_gpus} if telemetry_urls else {}),
                 **({"launch_cmd": launch_cmd, "server_model": server_model} if engine.get("command") else {})}
@@ -312,14 +325,14 @@ class Runner:
             else:
                 warn.append("remote server with no local GPUs ticked and no exporter URLs: no GPU telemetry or "
                             "guardrails")
+        if not spec.get("model_source"):
+            warn.append("no model files picked: the model is only named by the server, so other runs can't be matched "
+                        "to the same files (pick them under Model files if they are on this machine)")
+        elif not self.store.cached_fingerprint(spec["model_source"]):
+            warn.append("the model files get hashed at the start of the run (once; a 20 GB model takes a few minutes)")
         if command:
-            warn.append("custom command: the kit runs your command as is; results are marked not comparable")
             if not spec["gpus"]:
                 warn.append("no GPUs ticked: the command runs with no GPU telemetry or guardrails")
-        if model_meta and status and not status["verified"]:
-            warn.append("model checksum not verified yet (Models page → Verify); results may not be comparable")
-        if not spec["comparable"] and not external and not command:
-            warn.append("custom model: results are marked not comparable with other machines")
         for name, p in spec["modules"].items():
             for prob in MODULES[name].check(p, model_meta, engine, snap):
                 block.append(f"{name}: {prob}")
@@ -460,6 +473,7 @@ class Runner:
                               f"model {ctx.model_path.name if ctx.model_path else ctx.spec['model']}, "
                               f"GPUs {ctx.gpus}, modules {list(ctx.spec['modules'])}"
                               + (f", power cap {ctx.spec['power_cap']} W" if ctx.spec.get("power_cap") else ""))
+            self._fingerprint(ctx)
             for name, params in ctx.spec["modules"].items():
                 if ctx.abort.is_set():
                     break
@@ -493,6 +507,30 @@ class Runner:
             self.active = None
             self.progress.pop(ctx.run_id, None)
             self.emit({"type": "status", "run_id": ctx.run_id, "status": status, "error": error})
+
+    def _fingerprint(self, ctx: RunContext) -> None:
+        """Hash the run's model files (cached) and record what was run: a standard model, or a fingerprint."""
+        src = ctx.spec.get("model_source")
+        if not src:
+            return
+        last, logged = [0.0], [-1]
+
+        def progress(done, total):
+            if time.time() - last[0] > 1 or done == total:  # the live page every second, the log every 10 %
+                last[0] = time.time()
+                tenth = int(10 * done / max(total, 1))
+                ctx.progress("fingerprint", int(done / 2**20), max(1, int(total / 2**20)),
+                             f"hashing the model files ({10 * tenth} %)", log=tenth != logged[0])
+                logged[0] = tenth
+        fp = self.store.fingerprint(src, progress, ctx.abort.is_set)
+        std = next((m["id"] for m in self.store.manifest
+                    if (self.store.standard_fingerprint(m["id"]) or {}).get("sha256") == fp["sha256"]), None)
+        ctx.spec.update({"model_check": "standard" if std else "fingerprint", "model_sha256": fp["sha256"],
+                         "model_size": fp["size"], "model_files": fp["files"][:200], "comparable": True,
+                         **({"model_standard": std} if std else {})})
+        self.db.update_run(ctx.run_id, spec_json=json.dumps(ctx.spec))
+        ctx.log("runner", f"model files {src}: {len(fp['files'])} file(s), {fp['size'] / 1e9:.1f} GB, "
+                          f"fingerprint {fp['sha256'][:16]}" + (f" = standard model {std}" if std else ""))
 
     def _sample_loop(self, ctx: RunContext) -> None:
         remote = bool(ctx.spec.get("telemetry_urls"))

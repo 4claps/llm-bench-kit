@@ -1,5 +1,10 @@
 """Model manifest, local model discovery, checksum verification and downloads.
 
+Any other model can be fingerprinted too: a file or a folder under the models
+dir (a GGUF, its shards, a safetensors folder, another engine's own format) is
+hashed file by file, and the fingerprint is the SHA256 of the sorted file
+hashes, so renaming files or folders does not change it.
+
 A manifest model counts as present when every file exists under the models
 dir, either at its manifest name or as any .gguf with the same size whose
 SHA256 matches (so existing downloads with other names are picked up).
@@ -45,6 +50,14 @@ def sha256_file(path: Path, progress=None) -> str:
             if progress:
                 progress(done)
     return h.hexdigest()
+
+
+SKIP_SUFFIXES = (".log", ".tmp", ".pid", ".lock", ".part", ".pyc")
+
+
+def fingerprint_of(file_shas: list[str]) -> str:
+    """One SHA256 for a model made of several files, independent of their names and order."""
+    return hashlib.sha256("\n".join(sorted(file_shas)).encode()).hexdigest()
 
 
 @dataclass
@@ -147,8 +160,8 @@ class ModelStore:
 
     def model_path(self, model_id: str) -> tuple[Path | None, bool]:
         """(path to load, comparable). Custom ids map to a file under the models dir."""
-        if model_id.startswith("custom:"):
-            p = (self.dir / model_id[7:]).resolve()
+        if model_id.startswith(("custom:", "local:")):  # local: any file or folder (for a custom command)
+            p = (self.dir / model_id.split(":", 1)[1]).resolve()
             if self.dir.resolve() not in p.parents or not p.exists():
                 return None, False
             return p, False
@@ -159,6 +172,82 @@ class ModelStore:
         if not all(paths):
             return None, True
         return paths[0], True
+
+    # ---------------- any model: fingerprints ----------------
+    def local_entries(self) -> list[dict]:
+        """Files and folders at the top of the models dir, for "which model is the server running?"."""
+        if not self.dir.exists():
+            return []
+        out = []
+        for p in sorted(self.dir.iterdir()):
+            if p.name.startswith(".") or p.name.endswith(SKIP_SUFFIXES):
+                continue
+            shard = SHARD_RE.search(p.name)
+            if p.is_file() and shard and shard.group(1) != "00001":
+                continue  # the first shard stands for the set
+            files = self.model_files(p.name)
+            if files:
+                out.append({"id": "local:" + p.name, "label": p.name + ("/" if p.is_dir() else ""),
+                            "files": len(files), "size": sum(f.stat().st_size for f in files)})
+        return out
+
+    def local_path(self, rel: str) -> Path | None:
+        """A path under the models dir (None if it is outside it or missing)."""
+        p = (self.dir / rel.removeprefix("local:").removeprefix("custom:")).resolve()
+        root = self.dir.resolve()
+        return p if (p == root or root in p.parents) and p.exists() else None
+
+    def model_files(self, rel: str) -> list[Path]:
+        """The files that make up a model: a folder's files (not hidden ones or logs), or a file with its shards."""
+        p = self.local_path(rel)
+        if p is None:
+            return []
+        if p.is_dir():
+            return sorted(f for f in p.rglob("*") if f.is_file() and not f.name.endswith(SKIP_SUFFIXES)
+                          and not any(s.startswith(".") for s in f.relative_to(p).parts))
+        shard = SHARD_RE.search(p.name)
+        if shard:
+            stem = p.name[:shard.start()]
+            return sorted(f for f in p.parent.iterdir() if f.is_file() and f.name.startswith(stem)
+                          and SHARD_RE.search(f.name))
+        return [p]
+
+    def fingerprint(self, rel: str, progress=None, should_stop=None) -> dict:
+        """{"sha256", "size", "files": [{name, size, sha256}]} for a model under the models dir; cached per file."""
+        files = self.model_files(rel)
+        if not files:
+            raise RuntimeError(f"no model files at {rel}")
+        total, done, out = sum(f.stat().st_size for f in files), 0, []
+        base = self.local_path(rel)
+        for f in files:
+            sha = self.cached_sha(f)
+            if not sha:
+                def tick(d, b=done):
+                    if should_stop and should_stop():
+                        raise RuntimeError("aborted")
+                    if progress:
+                        progress(b + d, total)
+                sha = sha256_file(f, tick)
+                self._store_sha(f, sha)
+            size = f.stat().st_size
+            done += size
+            if progress:
+                progress(done, total)
+            name = f.relative_to(base).as_posix() if base and base.is_dir() else f.name
+            out.append({"name": name, "size": size, "sha256": sha})
+        return {"sha256": fingerprint_of([f["sha256"] for f in out]), "size": total, "files": out}
+
+    def cached_fingerprint(self, rel: str) -> bool:
+        """True when every file of the model is already hashed (the run will not spend time on it)."""
+        files = self.model_files(rel)
+        return bool(files) and all(self.cached_sha(f) for f in files)
+
+    def standard_fingerprint(self, model_id: str) -> dict | None:
+        m = self.get(model_id)
+        if not m:
+            return None
+        files = [{"name": f["name"], "size": f["size"], "sha256": f["sha256"]} for f in m["files"]]
+        return {"sha256": fingerprint_of([f["sha256"] for f in files]), "size": m["size"], "files": files}
 
     # ---------------- jobs ----------------
     def _start(self, model_id: str, kind: str, total: int, target) -> Job:

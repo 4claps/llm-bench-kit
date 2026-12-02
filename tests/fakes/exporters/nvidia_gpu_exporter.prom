@@ -17,3 +17,5 @@ nvidia_smi_temperature_gpu{uuid="aaaa-0"} 58
 nvidia_smi_temperature_gpu{uuid="bbbb-1"} 71
 nvidia_smi_utilization_gpu_ratio{uuid="aaaa-0"} 0
 nvidia_smi_utilization_gpu_ratio{uuid="bbbb-1"} 0.97
+nvidia_smi_power_limit_watts{uuid="aaaa-0"} 150
+nvidia_smi_power_limit_watts{uuid="bbbb-1"} 150
