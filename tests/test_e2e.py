@@ -376,6 +376,8 @@ def test_remote_server_with_exporter_telemetry(env):
             assert "serial" not in json.dumps(d["run"]["snapshot"]["remote"])
             from benchkit import export
             assert export.hardware_line(d["run"]["snapshot"]).startswith("remote: 2x Tesla P100-PCIE-16GB")
+            post = c.get(f"/api/runs/{run['id']}/export.md").text  # the board and power cap come from the exporters
+            assert "| Dell Inc. Precision Tower 7910 (0NK5PH) |" in post and "**Power cap:** 150 W" in post, post
             tel = c.get(f"/api/runs/{run['id']}/telemetry").json()
             assert tel and tel[-1]["gpus"]["1"]["temp_c"] == 71.0 and tel[-1]["mem"]["avail_gb"] == 20.0
         bad = None

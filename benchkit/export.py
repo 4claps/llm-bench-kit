@@ -400,6 +400,13 @@ def _agent(b: dict) -> str | None:
     return f"{round(100 * ok / len(tasks))}% ({ok}/{len(tasks)} passed){mean}"
 
 
+def _post_power_cap(b: dict) -> str:
+    snap = b.get("snapshot") or {}
+    if snap.get("remote"):  # the remote machine's cards, from its exporters
+        return power_cap_text(snap["remote"])
+    return power_cap_text(snap, b["spec"].get("gpus"))
+
+
 def markdown(b: dict) -> str:
     """The run as a post for the board: the board's template, filled in, ready to paste into Discord."""
     run, spec, summ = b["run"], b["spec"], b.get("summary") or {}
@@ -409,7 +416,7 @@ def markdown(b: dict) -> str:
              f"**Engine:** {_engine(b)}",
              f"**Model:** {model_name(spec)} ({model_check_text(spec)})",
              f"**Context:** {_context(spec)}",
-             f"**Power cap:** {power_cap_text(b.get('snapshot'), spec.get('gpus')) or 'unknown'}"
+             f"**Power cap:** {_post_power_cap(b) or 'unknown'}"
              + (" (set for this run)" if spec.get("power_cap") else ""),
              f"**Prompt (pp) t/s:** {prompt}",
              f"**Decode (tg) t/s:** {decode}",

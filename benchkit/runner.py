@@ -84,11 +84,12 @@ class RunContext:
         self.runner.emit({"type": "agent_task", "run_id": self.run_id, "task": task, "rep": rep,
                           "wall_s": wall_s, "exit_code": exit_code, "success": success})
 
-    def progress(self, module: str, step: int, steps: int, label: str) -> None:
+    def progress(self, module: str, step: int, steps: int, label: str, log: bool = True) -> None:
         self.runner.progress[self.run_id] = {"module": module, "step": step, "steps": steps,
                                              "label": label, "t": time.time()}
         self.runner.emit({"type": "progress", "run_id": self.run_id, **self.runner.progress[self.run_id]})
-        self.log("runner", f"[{module}] {step}/{steps} {label}")
+        if log:
+            self.log("runner", f"[{module}] {step}/{steps} {label}")
 
     def server_timing(self, ev) -> None:
         if ev.kind == "prompt":
@@ -512,12 +513,15 @@ class Runner:
         src = ctx.spec.get("model_source")
         if not src:
             return
-        last = [0.0]
+        last, logged = [0.0], [-1]
 
         def progress(done, total):
-            if time.time() - last[0] > 1 or done == total:
+            if time.time() - last[0] > 1 or done == total:  # the live page every second, the log every 10 %
                 last[0] = time.time()
-                ctx.progress("fingerprint", int(done / 2**20), max(1, int(total / 2**20)), "hashing the model files")
+                tenth = int(10 * done / max(total, 1))
+                ctx.progress("fingerprint", int(done / 2**20), max(1, int(total / 2**20)),
+                             f"hashing the model files ({10 * tenth} %)", log=tenth != logged[0])
+                logged[0] = tenth
         fp = self.store.fingerprint(src, progress, ctx.abort.is_set)
         std = next((m["id"] for m in self.store.manifest
                     if (self.store.standard_fingerprint(m["id"]) or {}).get("sha256") == fp["sha256"]), None)

@@ -14,3 +14,6 @@ node_hwmon_temp_celsius{chip="platform_coretemp_0",sensor="temp2"} 44
 node_memory_MemAvailable_bytes 2.147483648e+10
 node_memory_MemTotal_bytes 1.34217728e+11
 node_uname_info{machine="x86_64",nodename="box",release="6.9.0",sysname="Linux"} 1
+# HELP node_dmi_info A metric with a constant '1' value labeled by bios_date, bios_release, bios_vendor, bios_version, board_asset_tag, board_name, board_vendor, board_version, chassis_asset_tag, chassis_vendor, chassis_version, product_family, product_name, product_sku, product_version, system_vendor if provided by DMI.
+# TYPE node_dmi_info gauge
+node_dmi_info{bios_vendor="Dell Inc.",bios_version="A34",board_name="0NK5PH",board_vendor="Dell Inc.",product_name="Precision Tower 7910",system_vendor="Dell Inc."} 1
